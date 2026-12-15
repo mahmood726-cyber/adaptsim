@@ -1958,7 +1958,7 @@ function drawStoppingBars(svgId, data, scenarios, K) {
   });
 
   /* Title */
-  svg.appendChild(svgText(W/2, 20, 'Stopping Probabilities by Look', {'text-anchor':'middle', 'font-size':'14', 'font-weight':'600', fill:'var(--text-primary)'}));
+  svg.appendChild(svgText(W/2, 20, 'Stopping Probabilities by Look (exact)', {'text-anchor':'middle', 'font-size':'14', 'font-weight':'600', fill:'var(--text-primary)'}));
 
   /* Legend */
   var lx = margin.left, ly = H - 15;
@@ -2663,7 +2663,10 @@ var STATE = {
     out.power = oc.power;
     out.expectedN = oc.expectedInfoFraction * cfg.maxEvents;
     out.oc = oc;
-    if (!isNull) out.required = requiredSampleSize(eff, dcfg, d);
+    /* A one-sided test is for benefit (HR or OR below 1, MD above 0). An
+       effect in the other direction has no target-power sample size. */
+    out.againstTest = !isNull && !cfg.twoSided && !(out.drift > 0);
+    if (!isNull && !out.againstTest) out.required = requiredSampleSize(eff, dcfg, d);
     return out;
   }
 
@@ -2691,6 +2694,11 @@ var STATE = {
         ', power to detect ' + endpointPhrase(cfg) + ' is <strong>' + fmt(s.power * 100, 1) +
         '%</strong> (exact, by numerical integration); expected ' +
         (cfg.endpointType === 'tte' ? 'events' : 'sample size') + ' at that effect: ' + fmt(s.expectedN, 1) + '.');
+    }
+    if (s.againstTest) {
+      lines.push('The entered effect is in the direction of harm. The one-sided test is for benefit (' +
+        (cfg.endpointType === 'continuous' ? 'mean difference above 0' : 'ratio below 1') +
+        '), so no sample size gives the target power against it.');
     }
     if (s.required) {
       lines.push('Target power ' + targetPct + ' at that effect needs a maximum of <strong>' +
@@ -2852,7 +2860,7 @@ var STATE = {
     var barData = results.map(function(r, i) {
       return {
         label: effLabel + '=' + fmt(scenarios[i], 2),
-        looks: r.stopProbs
+        looks: r.exactStopProbs || r.stopProbs
       };
     });
     drawStoppingBars('stoppingChart', barData, scenarios, K);
@@ -2860,9 +2868,9 @@ var STATE = {
     /* Summary table */
     var thead = document.getElementById('ocTableHead');
     thead.innerHTML = '<th>' + escapeHtml(effLabel) + '</th><th>Power (simulated)</th><th>Power (exact)</th>' +
-      '<th>ASN (simulated)</th><th>ASN (exact)</th><th>Early Stop %</th>';
+      '<th>ASN (simulated)</th><th>ASN (exact)</th><th>Early Stop % (simulated)</th><th>Early Stop % (exact)</th>';
     for (var k = 0; k < K; k++) {
-      thead.innerHTML += '<th>P(stop Look ' + (k+1) + ')</th>';
+      thead.innerHTML += '<th>P(stop Look ' + (k+1) + ') simulated</th><th>P(stop Look ' + (k+1) + ') exact</th>';
     }
 
     var tbody = document.getElementById('ocTableBody');
@@ -2874,9 +2882,12 @@ var STATE = {
                  '<td>' + fmt(r.exactPower, 4) + '</td>' +
                  '<td>' + fmt(r.asn, 1) + '</td>' +
                  '<td>' + fmt(r.exactASN, 1) + '</td>' +
-                 '<td>' + fmt(r.earlyStop * 100, 1) + '%</td>';
-      r.stopProbs.forEach(function(sp) {
-        html += '<td>' + fmt((sp.probEff + sp.probFut) * 100, 1) + '%</td>';
+                 '<td>' + fmt(r.earlyStop * 100, 1) + '%</td>' +
+                 '<td>' + fmt(r.exactEarlyStop * 100, 1) + '%</td>';
+      r.stopProbs.forEach(function(sp, k) {
+        var ex = r.exactStopProbs[k];
+        html += '<td>' + fmt((sp.probEff + sp.probFut) * 100, 1) + '%</td>' +
+                '<td>' + fmt((ex.probEff + ex.probFut) * 100, 1) + '%</td>';
       });
       tr.innerHTML = html;
       /* Highlight null hypothesis row */
@@ -3066,6 +3077,10 @@ var STATE = {
           unitWord(cfg) + ' (' + Math.ceil(s.required.nMax - 1e-9) + ' after rounding up)';
       }
       powerDesc += '. ';
+      if (s.againstTest) {
+        powerDesc += 'The entered effect is in the direction of harm and the one-sided test is for benefit, ' +
+          'so no sample size gives ' + targetPct + ' power against it. ';
+      }
     }
 
     var methodsHtml =
@@ -3135,20 +3150,25 @@ var STATE = {
       'getDesignCharacteristics(design)\n';
 
     var eff = cfg.effectSize, n = rNum(cfg.maxEvents);
+    /* The app's one-sided test is for benefit: HR or OR below 1 (directionUpper
+       = FALSE), mean difference above 0 (TRUE), whatever effect is entered. */
+    var tested = cfg.twoSided || (cfg.endpointType === 'continuous' ? eff > 0 : eff < 1);
+    var noSize = '\n# The entered effect is in the direction of harm; the one-sided test is for\n' +
+      '# benefit, so there is no sample size for the target power.\n';
     var ratioArg = 'allocationRatioPlanned = ' + rNum(r);
     if (cfg.endpointType === 'tte' && eff > 0 && eff !== 1) {
-      var dirS = cfg.twoSided ? '' : ', directionUpper = ' + (eff > 1 ? 'TRUE' : 'FALSE');
+      var dirS = cfg.twoSided ? '' : ', directionUpper = FALSE';
       rpactCode += '\n# Power with the planned maximum number of events\n' +
         '# (maxNumberOfSubjects only has to be large enough to reach the events)\n' +
         'power <- getPowerSurvival(design, hazardRatio = ' + rNum(eff) + ',\n' +
         '  maxNumberOfEvents = ' + n + ', maxNumberOfSubjects = ' + rNum(cfg.maxEvents * 10) + dirS + ',\n' +
         '  ' + ratioArg + ')\n' +
         'power$overallReject; power$expectedNumberOfEvents\n' +
-        '\n# Events needed for the target power\n' +
-        'getSampleSizeSurvival(design, hazardRatio = ' + rNum(eff) + ', ' + ratioArg + ')$maxNumberOfEvents\n';
+        (tested ? '\n# Events needed for the target power\n' +
+        'getSampleSizeSurvival(design, hazardRatio = ' + rNum(eff) + ', ' + ratioArg + ')$maxNumberOfEvents\n' : noSize);
     } else if (cfg.endpointType === 'binary' && eff > 0 && eff !== 1) {
       var p0 = cfg.controlRate, p1 = p0 * eff / (1 - p0 + p0 * eff);
-      var dirR = cfg.twoSided ? '' : ', directionUpper = ' + (eff > 1 ? 'TRUE' : 'FALSE');
+      var dirR = cfg.twoSided ? '' : ', directionUpper = FALSE';
       rpactCode += '\n# Odds ratio ' + rNum(eff) + ' against a control rate of ' + rNum(p0) + '\n' +
         'pi2 <- ' + rNum(p0) + '                      # control\n' +
         'pi1 <- pi2 * ' + rNum(eff) + ' / (1 - pi2 + pi2 * ' + rNum(eff) + ')   # treatment\n' +
@@ -3156,17 +3176,17 @@ var STATE = {
         'power <- getPowerRates(design, pi1 = pi1, pi2 = pi2,\n' +
         '  maxNumberOfSubjects = ' + n + dirR + ', ' + ratioArg + ')\n' +
         'power$overallReject; power$expectedNumberOfSubjects\n' +
-        '\n# Total sample size needed for the target power\n' +
-        'getSampleSizeRates(design, pi1 = pi1, pi2 = pi2, ' + ratioArg + ')$maxNumberOfSubjects\n';
+        (tested ? '\n# Total sample size needed for the target power\n' +
+        'getSampleSizeRates(design, pi1 = pi1, pi2 = pi2, ' + ratioArg + ')$maxNumberOfSubjects\n' : noSize);
     } else if (cfg.endpointType === 'continuous' && eff !== 0 && isFinite(eff)) {
-      var dirM = cfg.twoSided ? '' : ', directionUpper = ' + (eff > 0 ? 'TRUE' : 'FALSE');
+      var dirM = cfg.twoSided ? '' : ', directionUpper = TRUE';
       rpactCode += '\n# Power with the planned maximum total sample size (known variance)\n' +
         'power <- getPowerMeans(design, alternative = ' + rNum(eff) + ', stDev = ' + rNum(cfg.sd) + ',\n' +
         '  maxNumberOfSubjects = ' + n + ', normalApproximation = TRUE' + dirM + ', ' + ratioArg + ')\n' +
         'power$overallReject; power$expectedNumberOfSubjects\n' +
-        '\n# Total sample size needed for the target power\n' +
+        (tested ? '\n# Total sample size needed for the target power\n' +
         'getSampleSizeMeans(design, alternative = ' + rNum(Math.abs(eff)) + ', stDev = ' + rNum(cfg.sd) +
-        ', normalApproximation = TRUE, ' + ratioArg + ')$maxNumberOfSubjects\n';
+        ', normalApproximation = TRUE, ' + ratioArg + ')$maxNumberOfSubjects\n' : noSize);
     }
 
     /* gsDesign */
@@ -3182,7 +3202,7 @@ var STATE = {
     } else {
       var tt = cfg.twoSided ? 2 : (!hasFut ? 1 : (cfg.futType === 'binding' ? 3 : 4));
       var gArgs = ['  k = ' + K, '  test.type = ' + tt,
-        '  alpha = ' + gsAlpha + (cfg.twoSided ? '   # per tail: two-sided ' + rNum(cfg.alpha) : ''),
+        (cfg.twoSided ? '  # alpha is per tail: two-sided ' + rNum(cfg.alpha) + '\n' : '') + '  alpha = ' + gsAlpha,
         '  beta = ' + rBeta, '  timing = ' + rInfoRates, '  sfu = ' + sfMap[cfg.spendType]];
       if (hasParam[cfg.spendType]) gArgs.push('  sfupar = ' + rNum(cfg.spendParam));
       if (hasFut) {
@@ -3194,7 +3214,9 @@ var STATE = {
         '# gsProbability(k = ' + K + ', theta = drift, n.I = ' + rInfoRates + ',\n' +
         '#   a = ' + (tt === 1 ? 'rep(-20, ' + K + ')' : 'design$lower$bound') + ', b = design$upper$bound)\n';
     }
-    if (cfg.endpointType === 'tte' && eff > 0 && eff !== 1) {
+    if (!tested) {
+      gsCode += noSize;
+    } else if (cfg.endpointType === 'tte' && eff > 0 && eff !== 1) {
       gsCode += '\n# Events for a fixed design; multiply by the inflation factor of the design\n' +
         'nEvents(hr = ' + rNum(eff) + ', alpha = ' + gsAlpha + ', beta = ' + rBeta + ', ratio = ' + rNum(r) + ', sided = 1)\n';
     } else if (cfg.endpointType === 'continuous' && eff !== 0 && isFinite(eff)) {

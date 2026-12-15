@@ -329,8 +329,11 @@ out <- list(
   endpoint = endpoint
 )
 
-path <- file.path("tests", "r_reference", "reference.json")
-writeLines(toJSON(out, auto_unbox = TRUE, digits = 12, na = "null", null = "null"), path)
+# Written gzipped: tests/test_r_parity.py reads reference.json.gz
+path <- file.path("tests", "r_reference", "reference.json.gz")
+con <- gzfile(path, "wb")
+writeLines(toJSON(out, auto_unbox = TRUE, digits = 12, na = "null", null = "null"), con)
+close(con)
 cat("wrote", path, "with", length(designs), "designs and", length(endpoint), "endpoint checks\n")
 nerr <- sum(vapply(designs, function(d) !is.null(d$rpact$error), TRUE))
 cat("rpact errors:", nerr, "\n")

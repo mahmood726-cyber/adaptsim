@@ -107,3 +107,69 @@ def test_exported_r_code_matches_the_design(driver):
     code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
     assert 'sided = 2' in code and 'bindingFutility = TRUE' in code
     assert 'getPowerRates(design' in code
+
+
+def set_effect(driver, value):
+    driver.execute_script(
+        "document.getElementById('effectSize').value = arguments[0];"
+        "document.getElementById('computeBtn').click();", str(value))
+    time.sleep(0.4)
+
+
+def test_harmful_effect_gets_no_target_power_sample_size(driver):
+    # Codex review of PR 15: with HR 1.351 (= 1 / 0.74) the Report said 383.2
+    # events give 80% power while the app's own power is about 0, and the rpact
+    # export tested the other direction (directionUpper = TRUE) and gave 97.9%.
+    load_example(driver, 'exDapaHF')
+    set_effect(driver, 1.351)
+    s = driver.execute_script("return STATE.summary;")
+    assert s['power'] < 0.001
+    assert s['required'] is None and s['againstTest'] is True
+    text = driver.execute_script("return document.getElementById('methodsText').textContent;")
+    assert '383.2' not in text and 'power requires' not in text
+    assert 'direction of harm' in text
+    code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
+    assert 'directionUpper = FALSE' in code and 'directionUpper = TRUE' not in code
+    assert 'getSampleSizeSurvival' not in code
+    gs = driver.execute_script("return document.getElementById('gsDesignCodeContent').textContent;")
+    assert 'nEvents(' not in gs
+
+
+def test_two_sided_gsdesign_export_keeps_its_commas(driver):
+    # An inline comment after "alpha = 0.025" used to swallow the comma.
+    load_example(driver, 'exSprint')
+    driver.execute_script(
+        "document.getElementById('futilityType').value = 'none';"
+        "document.getElementById('computeBtn').click();")
+    time.sleep(0.4)
+    gs = driver.execute_script("return document.getElementById('gsDesignCodeContent').textContent;")
+    assert 'test.type = 2' in gs
+    call = gs[gs.index('gsDesign('):gs.index('print(design)')]
+    args = [ln for ln in call.splitlines()[1:] if ln.strip() and not ln.strip().startswith('#')]
+    assert args[-1].strip() == ')'
+    for ln in args[:-2]:
+        assert '#' not in ln and ln.rstrip().endswith(','), ln
+    assert '#' not in args[-2] and not args[-2].rstrip().endswith(',')
+    assert any(ln.strip() == 'alpha = 0.025,' for ln in args)
+
+
+def test_exact_stopping_probabilities_are_shown(driver):
+    load_example(driver, 'exDapaHF')
+    driver.execute_script("document.getElementById('runSimBtn').click();")
+    for _ in range(120):
+        time.sleep(0.5)
+        if driver.execute_script("return !!(STATE.ocResults && STATE.ocResults.length);"):
+            break
+    head = driver.execute_script("return document.getElementById('ocTableHead').textContent;")
+    assert 'P(stop Look 1) exact' in head and 'Early Stop % (exact)' in head
+    rows = driver.execute_script(
+        "return Array.prototype.map.call(document.querySelectorAll('#ocTableBody tr'), function(tr){"
+        "return Array.prototype.map.call(tr.children, function(td){return td.textContent;});});")
+    res = driver.execute_script("return STATE.ocResults;")
+    assert len(rows) == len(res)
+    for row, r in zip(rows, res):
+        assert len(row) == 7 + 2 * 2
+        ex = r['exactStopProbs'][0]
+        assert row[8] == '%.1f%%' % ((ex['probEff'] + ex['probFut']) * 100)
+        sim = r['stopProbs'][0]
+        assert sim['probEff'] + sim['probFut'] == pytest.approx(ex['probEff'] + ex['probFut'], abs=0.02)

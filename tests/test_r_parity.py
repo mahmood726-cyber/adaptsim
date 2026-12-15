@@ -58,10 +58,14 @@ return JSON.stringify(out);
 
 @pytest.fixture(scope='module')
 def ref():
-    if not os.path.exists(REF_PATH):
-        pytest.skip('R reference file not present')
-    with gzip.open(REF_PATH, 'rt', encoding='utf-8') as fh:
-        return json.load(fh)
+    if os.path.exists(REF_PATH):
+        with gzip.open(REF_PATH, 'rt', encoding='utf-8') as fh:
+            return json.load(fh)
+    plain = REF_PATH[:-3]            # an ungzipped copy is read too
+    if os.path.exists(plain):
+        with open(plain, encoding='utf-8') as fh:
+            return json.load(fh)
+    pytest.skip('R reference file not present')
 
 
 @pytest.fixture(scope='module')
