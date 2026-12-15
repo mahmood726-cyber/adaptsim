@@ -715,7 +715,7 @@ body.dark .badge-warn { background: #3a3020; color: #d4a030; }
     <div class="card-title"><span class="icon">&#127919;</span> Scenarios</div>
     <div class="form-row">
       <div class="form-group">
-        <label id="scenarioLabel" for="scenarioEffects">True Effect Sizes (comma-separated HRs)</label>
+        <label id="scenarioLabel" for="scenarioEffects">True Effect Sizes (comma-separated HRs, treatment vs control; HR &lt; 1 favours treatment)</label>
         <input type="text" id="scenarioEffects" value="1.0, 0.90, 0.80, 0.74, 0.65" style="width:100%;" aria-labelledby="scenarioLabel">
       </div>
       <div class="form-group">
@@ -2080,7 +2080,7 @@ var STATE = {
     if (v === 'tte') {
       effectSizeLabel.textContent = 'Hazard Ratio (HR)';
       maxEventsLabel.textContent = 'Max Events';
-      scenarioLabel.textContent = 'True Effect Sizes (comma-separated HRs)';
+      scenarioLabel.textContent = 'True Effect Sizes (comma-separated HRs, treatment vs control; HR < 1 favours treatment)';
       document.getElementById('effectSize').value = '0.74';
       document.getElementById('maxEvents').value = '800';
       document.getElementById('scenarioEffects').value = '1.0, 0.90, 0.80, 0.74, 0.65';
@@ -2089,7 +2089,7 @@ var STATE = {
     } else if (v === 'binary') {
       effectSizeLabel.textContent = 'Odds Ratio (OR)';
       maxEventsLabel.textContent = 'Max Sample Size (per group)';
-      scenarioLabel.textContent = 'True Effect Sizes (comma-separated ORs)';
+      scenarioLabel.textContent = 'True Effect Sizes (comma-separated ORs, treatment vs control; OR < 1 favours treatment)';
       document.getElementById('effectSize').value = '0.75';
       document.getElementById('maxEvents').value = '2000';
       document.getElementById('scenarioEffects').value = '1.0, 0.90, 0.80, 0.75, 0.65';
@@ -2098,7 +2098,7 @@ var STATE = {
     } else {
       effectSizeLabel.textContent = 'Mean Difference (MD)';
       maxEventsLabel.textContent = 'Max Sample Size (per group)';
-      scenarioLabel.textContent = 'True Effect Sizes (comma-separated MDs)';
+      scenarioLabel.textContent = 'True Effect Sizes (comma-separated MDs; MD > 0 favours treatment)';
       document.getElementById('effectSize').value = '0.3';
       document.getElementById('maxEvents').value = '500';
       document.getElementById('scenarioEffects').value = '0, 0.15, 0.25, 0.30, 0.40';
@@ -2526,20 +2526,25 @@ var STATE = {
   function effectToTheta(effect, endpoint, maxN) {
     /* Convert effect size to drift parameter theta such that
        E[Z_k] = theta * sqrt(t_k) under the alternative.
-       For TTE: theta = log(HR) * sqrt(d/4) where d = maxEvents
-       For binary: theta = log(OR) * sqrt(N * p(1-p) / 4) [approx]
-       For continuous: theta = MD * sqrt(N / (4 * sigma^2)) */
+       Sign convention: efficacy is tested against the upper (positive)
+       Z-boundary, so theta > 0 must mean benefit for treatment.
+       HR and OR are treatment vs control for a harmful event, so a ratio
+       below 1 is benefit: theta = -log(ratio) * ... (as in rpact/gsDesign,
+       where hazardRatio = 0.74 gives a positive drift).
+       For TTE: theta = -log(HR) * sqrt(d/4) where d = maxEvents
+       For binary: theta = -log(OR) * sqrt(N * p(1-p) / 4) [approx]
+       For continuous: theta = MD * sqrt(N / (4 * sigma^2)), MD > 0 = benefit */
     if (endpoint === 'tte') {
-      /* Z = log(HR) * sqrt(d/4) at full information */
-      return Math.log(effect) * Math.sqrt(maxN / 4);
+      /* Z = -log(HR) * sqrt(d/4) at full information */
+      return -Math.log(effect) * Math.sqrt(maxN / 4);
     } else if (endpoint === 'binary') {
       /* Approximate: theta = log(OR) * sqrt(N/(4*v)) where v ~ 1/(p*(1-p)) */
       var p0 = parseFloat(document.getElementById('controlRate').value) || 0.20;
       var or = effect;
       var p1 = (p0 * or) / (1 - p0 + p0 * or);
       var pBar = (p0 + p1) / 2;
-      /* Under H1, Z ~ log(OR) * sqrt(N * pBar*(1-pBar) / 4) approximately */
-      return Math.log(or) * Math.sqrt(maxN * pBar * (1 - pBar) / 4);
+      /* Under H1, Z ~ -log(OR) * sqrt(N * pBar*(1-pBar) / 4) approximately */
+      return -Math.log(or) * Math.sqrt(maxN * pBar * (1 - pBar) / 4);
     } else {
       /* Continuous: theta = MD * sqrt(N / (4*sigma^2)) */
       var sd = parseFloat(document.getElementById('sdInput').value) || 1.0;
