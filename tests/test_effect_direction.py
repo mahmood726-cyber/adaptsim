@@ -6,8 +6,11 @@ Before the fix, the DAPA-HF example (HR 0.74, 800 events, OBF, 2 looks)
 returned power 0.0000 and HR 1/0.74 returned power 0.989.
 
 Expected values come from direct numerical integration of the two-look
-design (z = 2.9626, 1.9686; theta = -log(HR) * sqrt(800 / 4)):
-power 0.9891 at HR 0.74, 0.0250 at HR 1.00.
+design (efficacy z = 2.9626, 1.9686; non-binding beta-spending futility
+z = 0.8024 at look 1, followed in the simulation;
+theta = -log(HR) * sqrt(800 / 4)): power 0.9790 at HR 0.74 and 0.0219 at
+HR 1.00 (rpact getPowerSurvival gives the same). Without the futility stop
+the values are 0.9891 and 0.0250.
 """
 import time
 
@@ -37,8 +40,8 @@ def run_oc(driver, example_id, scenarios, endpoint_js=''):
 
 def test_dapa_hf_hr_below_one_is_benefit(driver):
     power = run_oc(driver, 'exDapaHF', '1.0, 0.74, 1.351')
-    assert power[0.74] == pytest.approx(0.9891, abs=0.01), power
-    assert 0.020 <= power[1.0] <= 0.030, power
+    assert power[0.74] == pytest.approx(0.9790, abs=0.006), power
+    assert 0.016 <= power[1.0] <= 0.028, power
     assert power[1.351] < 0.001, power
 
 

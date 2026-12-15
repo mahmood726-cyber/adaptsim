@@ -15,7 +15,7 @@ Reference values: rpact
   d$futilityBounds                                   # 0.8024
   getPowerSurvival(d, hazardRatio = 0.74, maxNumberOfEvents = 800,
          maxNumberOfSubjects = 8000, directionUpper = FALSE)$overallReject
-                                                     # 0.9887
+                                                     # 0.9790 (futility followed)
   getSampleSizeSurvival(d, hazardRatio = 0.74)$maxNumberOfEvents   # 383.2
 """
 import re
@@ -59,7 +59,7 @@ def test_report_states_actual_power_not_target(driver):
     load_example(driver, 'exDapaHF')
     text = driver.execute_script("return document.getElementById('methodsText').textContent;")
     assert not re.search(r"has 80% power to detect a hazard ratio \(HR\) of 0\.74 with a maximum of 800 events", text), text
-    assert '98.9% power' in text, text
+    assert '97.9% power' in text, text
     # events needed for the 80% target
     assert re.search(r"80% power requires[^.]*383\.2", text), text
 
