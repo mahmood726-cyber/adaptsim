@@ -347,3 +347,13 @@ def test_unattainable_effect_scale_bound_is_not_given_a_number(driver):
     driver.execute_script("document.querySelector('#scaleToggle button[data-scale=effect]').click();")
     time.sleep(0.3)
     assert driver.execute_script("return document.getElementById('boundaryChart').getAttribute('data-unattainable');") == ''
+
+
+def test_sprint_example_is_sized_near_its_target_power(driver):
+    # The example loaded 2,000 patients, where power for OR 0.75 is 64.7%
+    # against a 90% target. It now loads 4,000.
+    load_example(driver, 'exSprint')
+    s = driver.execute_script("return STATE.summary;")
+    assert driver.execute_script("return STATE.config.maxEvents;") == 4000
+    assert s['power'] == pytest.approx(0.910, abs=0.001)
+    assert s['expectedN'] == pytest.approx(2558.1, abs=0.5)

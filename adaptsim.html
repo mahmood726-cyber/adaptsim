@@ -2609,7 +2609,9 @@ var STATE = {
     document.getElementById('alphaInput').value = '0.05';
     document.getElementById('sidedness').value = 'two';
     document.getElementById('targetPower').value = '0.90';
-    document.getElementById('maxEvents').value = '2000';
+    /* 4,000 in total: 91% power for OR 0.75, close to the 90% target
+       (2,000 gave 64.7%) */
+    document.getElementById('maxEvents').value = '4000';
     document.getElementById('allocRatio').value = '1';
     document.getElementById('controlRate').value = '0.20';
     document.getElementById('numLooks').value = '4';
