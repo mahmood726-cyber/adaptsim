@@ -178,3 +178,64 @@ def test_exact_stopping_probabilities_are_shown(driver):
         assert row[8] == '%.1f%%' % ((ex['probEff'] + ex['probFut']) * 100)
         sim = r['stopProbs'][0]
         assert sim['probEff'] + sim['probFut'] == pytest.approx(ex['probEff'] + ex['probFut'], abs=0.02)
+
+
+def test_binary_required_size_reaches_the_target_power(driver):
+    # Codex review round 2: OR 0.1, control rate 0.05, allocation 3:1, 4 equal
+    # looks, Pocock-type alpha and beta spending, non-binding futility. Fixed
+    # size times inflation factor gave 648, at which power is 76.7%; rpact's
+    # getPowerRates reaches 80% at about 716.9.
+    out = driver.execute_script("""
+      var o = {alpha: 0.025, twoSided: false, infoFracs: [0.25, 0.5, 0.75, 1], spendType: 'pocock',
+               spendParam: null, futType: 'nonbinding', futSpendType: 'pocock', futParam: null, beta: 0.2};
+      var b = gsDesignBounds(o);
+      var cfg = {endpoint: 'binary', allocRatio: 3, controlRate: 0.05, alpha: 0.025, twoSided: false};
+      var req = requiredSampleSize(0.1, cfg, b.design);
+      cfg.maxN = req.nMax;
+      var oc = gsOperatingCharacteristics(o.infoFracs, b.design.eff, b.design.fut, false, effectToDrift(0.1, cfg));
+      cfg.maxN = req.nMaxApprox;
+      var oa = gsOperatingCharacteristics(o.infoFracs, b.design.eff, b.design.fut, false, effectToDrift(0.1, cfg));
+      return {req: req, power: oc.power, powerApprox: oa.power};""")
+    assert out['req']['nMaxApprox'] == pytest.approx(648, abs=1)
+    assert out['powerApprox'] == pytest.approx(0.767, abs=0.002)
+    assert out['req']['nMax'] == pytest.approx(716.9, abs=0.5)
+    assert out['power'] == pytest.approx(0.80, abs=1e-7)
+
+
+def test_looks_closer_than_the_grid_resolves_are_refused(driver):
+    # Looks at 0.5 and 0.5001 gave "100.7% power"; the engine now refuses them.
+    msg = driver.execute_script("""
+      try {
+        gsDesignBounds({alpha: 0.025, twoSided: false, infoFracs: [0.5, 0.5001, 1], spendType: 'obf',
+                        spendParam: null, futType: 'none', beta: 0.2});
+        return 'no error';
+      } catch (e) { return String(e.message); }""")
+    assert 'at least 0.01' in msg
+    # at the smallest spacing allowed the design is sound
+    d = driver.execute_script("""
+      var b = gsDesignBounds({alpha: 0.025, twoSided: false, infoFracs: [0.5, 0.51, 1], spendType: 'obf',
+                              spendParam: null, futType: 'none', beta: 0.2});
+      return {a: b.design.typeIError, p: b.design.power,
+              big: gsOperatingCharacteristics([0.5, 0.51, 1], b.design.eff, null, false, 4.2583).power};""")
+    assert d['a'] == pytest.approx(0.025, abs=1e-6)
+    assert d['p'] == pytest.approx(0.80, abs=1e-6)
+    assert 0.98 < d['big'] < 1
+
+
+def test_final_look_column_counts_every_trial_that_reaches_it(driver):
+    # DAPA-HF at HR 1: 79.0% stop at look 1, so 20.96% end at look 2 (2.0%
+    # rejecting). The table showed 2.0%.
+    load_example(driver, 'exDapaHF')
+    driver.execute_script("document.getElementById('runSimBtn').click();")
+    for _ in range(120):
+        time.sleep(0.5)
+        if driver.execute_script("return !!(STATE.ocResults && STATE.ocResults.length);"):
+            break
+    res = driver.execute_script("return STATE.ocResults;")
+    null = [r for r in res if abs(r['scenarioLabel'] - 1.0) < 1e-9]
+    assert null, [r['scenarioLabel'] for r in res]
+    ex = null[0]['exactStopProbs']
+    assert ex[1]['probEff'] + ex[1]['probFut'] == pytest.approx(0.2096, abs=2e-4)
+    for r in res:
+        for key in ('exactStopProbs', 'stopProbs'):
+            assert sum(sp['probEff'] + sp['probFut'] for sp in r[key]) == pytest.approx(1, abs=1e-7)

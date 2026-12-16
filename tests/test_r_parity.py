@@ -366,7 +366,13 @@ def test_required_sample_size_matches_rpact_and_gsdesign(ref, endpoint):
         if not r.get('error'):
             theirs = r.get('maxNumberOfEvents') if it['type'] == 'tte' else r.get('maxNumberOfSubjects')
             if theirs is not None:
-                assert mine['nMax'] == pytest.approx(theirs, rel=TOL_REL_SIZE), ident
+                # rpact: fixed-design size times inflation factor. For rates the
+                # app reports that as nMaxApprox and solves nMax from its own
+                # power (see test_engine_consistency); for the other endpoints
+                # the two are the same number.
+                assert mine['nMaxApprox'] == pytest.approx(theirs, rel=TOL_REL_SIZE), ident
+                if it['type'] != 'binary':
+                    assert mine['nMax'] == mine['nMaxApprox'], ident
                 n_rpact += 1
         g = it.get('gsDesign') or {}
         if not g.get('error') and g.get('nFixed') is not None:

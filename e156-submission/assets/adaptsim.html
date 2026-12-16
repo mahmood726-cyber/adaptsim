@@ -1171,6 +1171,18 @@ function findRoot(f, lo, hi, tol) {
    weights on the points and their midpoints. Z_k is the standardised
    statistic at information fraction t_k and E[Z_k] = drift * sqrt(t_k). */
 var GS_R = 32;
+/* Smallest gap between consecutive information fractions the grid resolves:
+   at 0.01 boundaries and probabilities are within 1e-5 of a grid eight times
+   finer; closer looks lose accuracy quickly (0.5, 0.5001 gave power above 1). */
+var GS_MIN_GAP = 0.01;
+function gsCheckSpacing(t) {
+  for (var k = 1; k < t.length; k++) {
+    if (!(t[k] - t[k - 1] >= GS_MIN_GAP - 1e-12)) {
+      throw new Error('Information fractions must increase by at least ' + GS_MIN_GAP +
+        ' between looks (looks ' + k + ' and ' + (k + 1) + ').');
+    }
+  }
+}
 var GS_BASE = null;
 function gsBaseGrid() {
   if (GS_BASE) return GS_BASE;
@@ -1267,6 +1279,7 @@ function gsContinuation(eff, fut, twoSided) {
    Returns per-look probabilities of rejecting (two-sided: either tail) and
    of stopping for futility, power, expected information fraction. */
 function gsOperatingCharacteristics(infoFracs, eff, fut, twoSided, drift) {
+  gsCheckSpacing(infoFracs);
   var K = infoFracs.length, prev = null, tPrev = 0;
   var rej = [], rejLower = [], futP = [], k;
   for (k = 0; k < K; k++) {
@@ -1331,6 +1344,7 @@ function gsEfficacyBound(k, prevH0, tPrev, t, target, spentPrev, twoSided) {
 
 function gsDesignBounds(opts) {
   var t = opts.infoFracs, K = t.length, twoSided = !!opts.twoSided;
+  gsCheckSpacing(t);
   var sides = twoSided ? 2 : 1;
   var hasFut = opts.futType && opts.futType !== 'none' && K > 1;
   var binding = hasFut && opts.futType === 'binding';
@@ -1544,6 +1558,7 @@ function gsDesignBounds(opts) {
     futType: hasFut ? opts.futType : 'none',
     alpha: alpha, beta: beta,
     h1: h1oc, h0: h0oc,
+    infoFracs: t.slice(), eff: eff.slice(), fut: fut ? fut.slice() : null,
     warnings: warnings
   };
   return boundaries;
@@ -1597,7 +1612,26 @@ function requiredSampleSize(effect, cfg, design) {
   } else {
     nFixed = Math.pow((za + zb) * (cfg.sd || 1) / (c * effect), 2);
   }
-  return {nFixed: nFixed, nMax: nFixed * design.inflationFactor};
+  var approx = nFixed * design.inflationFactor, nMax = approx;
+  if (cfg.endpoint === 'binary' && design.infoFracs && design.infoFracs.length > 1) {
+    /* Fixed size times inflation factor (rpact getSampleSizeRates) is exact
+       only when the drift is proportional to sqrt(N). For rates it is not
+       (pooled-variance term), and the shortfall can be several points of
+       power, so the size is solved from the power the app itself reports. */
+    var target = 1 - design.beta;
+    var gap = function(N) {
+      var c2 = {endpoint: 'binary', maxN: N, allocRatio: r, controlRate: cfg.controlRate,
+                alpha: design.alpha, twoSided: design.twoSided};
+      var o = gsOperatingCharacteristics(design.infoFracs, design.eff, design.fut, design.twoSided,
+        Math.abs(effectToDrift(effect, c2)));
+      var lower = 0;
+      for (var j = 0; j < o.rejectLowerPerStage.length; j++) lower += o.rejectLowerPerStage[j];
+      return o.power - lower - target;
+    };
+    var lo = approx / 4, hi = approx * 4;
+    if (gap(lo) < 0 && gap(hi) > 0) nMax = findRoot(gap, lo, hi, approx * 1e-10);
+  }
+  return {nFixed: nFixed, nMax: nMax, nMaxApprox: approx};
 }
 
 /* ===== ENGINE END ===== */
@@ -2060,7 +2094,7 @@ function simulateScenarios(cfg, onProgress) {
         if (outcome) { stopLook = k; break; }
       }
       if (outcome === 1) { rejects++; stopCounts[stopLook]++; }
-      else if (outcome === 2) stopCountsFut[stopLook]++;
+      else stopCountsFut[stopLook]++;   /* futility stop, or no rejection at the final look */
       totalN += maxN * t[stopLook];
 
       if (isSSR) {
@@ -2611,6 +2645,12 @@ var STATE = {
         alert('Information fractions must be strictly increasing and end at 1.');
         return;
       }
+      if (infoFracs[i] - infoFracs[i - 1] < GS_MIN_GAP - 1e-12) {
+        alert('Looks ' + i + ' and ' + (i + 1) + ' are closer than ' + GS_MIN_GAP +
+          ' in information fraction. The numerical integration is not accurate for looks that close; ' +
+          'space them at least ' + GS_MIN_GAP + ' apart.');
+        return;
+      }
     }
     if (!(infoFracs[0] > 0)) {
       alert('Information fractions must be above 0.');
@@ -2834,7 +2874,8 @@ var STATE = {
         r.exactASN = ex.expectedInfoFraction * maxN;
         r.exactEarlyStop = ex.earlyStop;
         r.exactStopProbs = ex.rejectPerStage.map(function(p, k) {
-          return {look: k + 1, probEff: p, probFut: k < K - 1 ? ex.futilityPerStage[k] : 0};
+          /* at the final look futilityPerStage is the probability of ending without rejection */
+          return {look: k + 1, probEff: p, probFut: ex.futilityPerStage[k]};
         });
         return r;
       });
@@ -3194,7 +3235,10 @@ var STATE = {
         'power <- getPowerRates(design, pi1 = pi1, pi2 = pi2,\n' +
         '  maxNumberOfSubjects = ' + n + dirR + ', ' + ratioArg + ')\n' +
         'power$overallReject; power$expectedNumberOfSubjects\n' +
-        (tested ? '\n# Total sample size needed for the target power\n' +
+        (tested ? '\n# Total sample size needed for the target power. rpact gives the fixed-design\n' +
+        '# size times the inflation factor, which for rates is an approximation; the app\n' +
+        '# solves the size from the power above, so its number can be larger. Check with\n' +
+        '# getPowerRates at the size you choose.\n' +
         'getSampleSizeRates(design, pi1 = pi1, pi2 = pi2, ' + ratioArg + ')$maxNumberOfSubjects\n' : noSize);
     } else if (cfg.endpointType === 'continuous' && eff !== 0 && isFinite(eff)) {
       var dirM = cfg.twoSided ? '' : ', directionUpper = TRUE';
