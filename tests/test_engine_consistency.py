@@ -79,18 +79,23 @@ def test_two_sided_binding_futility_is_an_inner_wedge(driver):
     load_example(driver, 'exSprint')
     d = driver.execute_script(
         "var b = STATE.boundaries; return {z: b.map(function(x){return [x.z_eff, x.z_fut];}),"
-        " h0: b.design.h0, h1: b.design.h1, a: b.design.typeIError, p: b.design.power};")
+        " h0: b.design.h0, h1: b.design.h1, beta: b.map(function(x){return x.cumBeta;}), a: b.design.typeIError, p: b.design.power};")
     z = d['z']
     assert z[0][1] is None                      # no beta spent that can be placed at look 1
     assert 0 < z[1][1] < z[1][0] and 0 < z[2][1] < z[2][0]
     assert z[3][1] == pytest.approx(z[3][0], abs=1e-9)
     assert d['a'] == pytest.approx(0.05, abs=1e-7)   # binding: alpha is exact with the wedge
-    assert d['p'] == pytest.approx(0.90, abs=1e-6)
+    # the design drift gives 90% power counting rejections in the direction of
+    # the alternative only (rpact twoSidedPower = FALSE); the 2e-6 on top are
+    # rejections on the other side
+    lower = sum(d['h1']['rejectLowerPerStage'])
+    assert d['p'] - lower == pytest.approx(0.90, abs=1e-7)
+    assert 0 < lower < 1e-5
     # symmetric under H0: lower rejections are half of all rejections
     for lo, tot in zip(d['h0']['rejectLowerPerStage'], d['h0']['rejectPerStage']):
         assert lo == pytest.approx(tot / 2, abs=1e-9)
     # beta 0.1 spent linearly, none placeable at look 1: a third at each later look
-    assert d['h1']['futilityPerStage'][1] == pytest.approx(0.1 / 3, abs=1e-7)
+    assert d['beta'][1] == pytest.approx(0.1 / 3, abs=1e-7)
 
 
 def test_exported_r_code_matches_the_design(driver):

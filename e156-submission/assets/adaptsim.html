@@ -1399,7 +1399,7 @@ function gsDesignBounds(opts) {
   }
 
   var eff = efficacyOnly();
-  var fut = null, drift = null, warnings = [];
+  var fut = null, drift = null, spendDrift = null, warnings = [];
   var bSpendUsed = bSpend.slice();
 
   if (hasFut && !twoSided) {
@@ -1467,6 +1467,18 @@ function gsDesignBounds(opts) {
     p2 = twoPass(drift);
     eff = p2.eff; fut = p2.fut;
     for (k = 0; k < K - 1; k++) if (fut[k] <= 1e-5) fut[k] = null;
+    /* The bounds are set with this drift (beta is the probability of not
+       rejecting on either side). The design drift reported for sample size
+       is then, as in rpact getDesignCharacteristics (twoSidedPower = FALSE),
+       the one at which rejections in the direction of the alternative alone
+       reach 1 - beta. The two differ by about 1e-4 relative. */
+    spendDrift = drift;
+    fut[K - 1] = eff[K - 1];
+    drift = findRoot(function(d) {
+      var o = gsOperatingCharacteristics(t, eff, fut, true, d), lower = 0;
+      for (var j = 0; j < K; j++) lower += o.rejectLowerPerStage[j];
+      return o.power - lower - (1 - beta);
+    }, 0, 10, 1e-10);
   }
 
   if (fut) fut[K - 1] = eff[K - 1];
@@ -1476,8 +1488,13 @@ function gsDesignBounds(opts) {
     if (K === 1) {
       drift = -normalQuantile(alpha / sides) - normalQuantile(beta);
     } else {
+      /* Two-sided: as rpact (twoSidedPower = FALSE) and the fixed-design
+         formula, the target power counts rejections in the direction of the
+         alternative only. */
       drift = findRoot(function(d) {
-        return gsOperatingCharacteristics(t, eff, null, twoSided, d).power - (1 - beta);
+        var o = gsOperatingCharacteristics(t, eff, null, twoSided, d), lower = 0;
+        for (var j = 0; j < K; j++) lower += o.rejectLowerPerStage[j];
+        return o.power - lower - (1 - beta);
       }, 0, 10, 1e-10);
     }
   }
@@ -1493,9 +1510,10 @@ function gsDesignBounds(opts) {
   var fixedDrift = -normalQuantile(alpha / sides) - normalQuantile(beta);
   var h1oc = gsOperatingCharacteristics(t, eff, fut, twoSided, drift);
   var h0oc = gsOperatingCharacteristics(t, eff, fut, twoSided, 0);
+  var spendOc = spendDrift == null ? h1oc : gsOperatingCharacteristics(t, eff, fut, twoSided, spendDrift);
   var cumBeta = [], cumAlphaActual = [], cb = 0, ca = 0;
   for (k = 0; k < K; k++) {
-    cb += h1oc.futilityPerStage[k];
+    cb += spendOc.futilityPerStage[k];
     cumBeta.push(fut ? cb : 0);
     ca += h0oc.rejectPerStage[k];
     cumAlphaActual.push(ca);
@@ -3227,7 +3245,7 @@ var STATE = {
       var q0 = cfg.controlRate, q1 = q0 * eff / (1 - q0 + q0 * eff);
       gsCode += '\n# Total sample size for a fixed design; multiply by the inflation factor\n' +
         'nBinomial(p1 = ' + rNum(q1) + ', p2 = ' + rNum(q0) + ', alpha = ' + gsAlpha + ', beta = ' + rBeta +
-        ', ratio = ' + rNum(r) + ', sided = 1)\n';
+        ', ratio = ' + rNum(1 / r) + ', sided = 1)   # ratio = n2 / n1 = control / treatment\n';
     }
     return {rpact: rpactCode, gsDesign: gsCode};
   }

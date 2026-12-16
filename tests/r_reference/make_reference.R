@@ -302,6 +302,8 @@ for (ex in names(EXAMPLES)) {
           list(maxNumberOfSubjects = num(field(s, "maxNumberOfSubjects")),
                nFixed = num(field(s, "nFixed")))
         })
+        # nBinomial: ratio = n2 / n1, so with p1 the treatment rate this is the
+        # fixed sample size for treatment : control = 1 / ratio (the test allows for it)
         gsfix <- safe(list(nFixed = num(nBinomial(p1 = p1, p2 = p0, alpha = e$alpha / e$sided, beta = e$beta, ratio = ratio, sided = 1))))
         endpoint[[length(endpoint) + 1]] <- list(
           example = ex, type = "binary", effect = or, controlRate = p0, pi1 = p1, ratio = ratio,

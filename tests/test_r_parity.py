@@ -143,7 +143,10 @@ def test_efficacy_boundaries_match_rpact(ref, computed):
 def rpact_futility(d):
     f = d['rpact'].get('futilityBounds')
     if f is None:
-        return []
+        # rpact returns no futilityBounds at all when no futility bound can be
+        # placed at any interim look (two-sided, two looks, small first look):
+        # the same as "no bound at each interim look".
+        return [None] * (len(as_list(d['timing'])) - 1)
     return [None if (v is None or v <= -6) else v for v in as_list(f)]
 
 
@@ -311,7 +314,11 @@ for (var i = 0; i < items.length; i++) {
     out.push({power: oc.power, rej: oc.rejectPerStage, fut: oc.futilityPerStage,
               earlyStop: oc.earlyStop, expected: oc.expectedInfoFraction * it.maxN});
   } else {
-    out.push(requiredSampleSize(it.effect, cfg, b.design));
+    var req = requiredSampleSize(it.effect, cfg, b.design);
+    var swapped = {endpoint: it.type, allocRatio: 1 / it.ratio, controlRate: it.controlRate,
+                   sd: it.sd, alpha: o.alpha, twoSided: o.twoSided};
+    req.nFixedSwapped = requiredSampleSize(it.effect, swapped, b.design).nFixed;
+    out.push(req);
   }
 }
 return JSON.stringify(out);
@@ -363,6 +370,12 @@ def test_required_sample_size_matches_rpact_and_gsdesign(ref, endpoint):
                 n_rpact += 1
         g = it.get('gsDesign') or {}
         if not g.get('error') and g.get('nFixed') is not None:
-            assert mine['nFixed'] == pytest.approx(g['nFixed'], rel=1e-9), ident
+            # gsDesign::nBinomial takes ratio = n2 / n1 with p1 the rate of
+            # group 1. The reference call passed the treatment rate as p1 and
+            # the app's treatment : control ratio, so its value is the fixed
+            # sample size for allocation 1 / ratio (nEvents and nNormal take
+            # experimental : control and need no swap).
+            key = 'nFixedSwapped' if it['type'] == 'binary' else 'nFixed'
+            assert mine[key] == pytest.approx(g['nFixed'], rel=1e-9), ident
             n_gs += 1
     assert n_rpact >= 200 and n_gs >= 200, (n_rpact, n_gs)
