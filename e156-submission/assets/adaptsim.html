@@ -1517,6 +1517,8 @@ function gsDesignBounds(opts) {
     for (k = 0; k < K - 1; k++) {
       if (fut[k] != null && fut[k] >= eff[k] - 1e-9) {
         warnings.push('At look ' + (k + 1) + ' the futility bound meets the efficacy bound: the beta-spending function spends more than this design can spend at that look.');
+      } else if (fut[k] != null && fut[k] > eff[k] - 0.01) {
+        warnings.push('At look ' + (k + 1) + ' the futility bound is within 0.01 of the efficacy bound. rpact refuses such a design ("futilityBounds too extreme"), so the exported rpact code will stop with an error.');
       }
     }
   }
@@ -1622,14 +1624,19 @@ function requiredSampleSize(effect, cfg, design) {
     var gap = function(N) {
       var c2 = {endpoint: 'binary', maxN: N, allocRatio: r, controlRate: cfg.controlRate,
                 alpha: design.alpha, twoSided: design.twoSided};
+      /* one-sided: the signed drift (benefit is positive); two-sided: the
+         design is symmetric, so the size of the drift */
+      var dr = effectToDrift(effect, c2);
       var o = gsOperatingCharacteristics(design.infoFracs, design.eff, design.fut, design.twoSided,
-        Math.abs(effectToDrift(effect, c2)));
+        design.twoSided ? Math.abs(dr) : dr);
       var lower = 0;
       for (var j = 0; j < o.rejectLowerPerStage.length; j++) lower += o.rejectLowerPerStage[j];
       return o.power - lower - target;
     };
-    var lo = approx / 4, hi = approx * 4;
-    if (gap(lo) < 0 && gap(hi) > 0) nMax = findRoot(gap, lo, hi, approx * 1e-10);
+    var lo = approx / 4, hi = approx * 4, solved = false;
+    if (gap(lo) < 0 && gap(hi) > 0) { nMax = findRoot(gap, lo, hi, approx * 1e-10); solved = true; }
+    /* no size in the bracket reaches the target: report none */
+    if (!solved && !(Math.abs(gap(approx)) < 1e-6)) return null;
   }
   return {nFixed: nFixed, nMax: nMax, nMaxApprox: approx};
 }
@@ -1666,11 +1673,14 @@ function boundaryEffect(z, t, cfg) {
   var root = Math.sqrt(cfg.maxN * t);
   if (cfg.endpoint === 'tte') return Math.exp(-z / (c * root));
   if (cfg.endpoint === 'continuous') return z * (cfg.sd || 1) / (c * root);
-  /* binary: odds ratio whose unpooled Wald statistic for the rate
-     difference equals z (z > 0 = fewer events on treatment) */
+  /* binary: odds ratio at which the pooled-variance statistic for the rate
+     difference (the test whose power the app reports, as rpact getPowerRates)
+     equals z, with the control rate as entered (z > 0 = fewer events on
+     treatment) */
   var p0 = cfg.controlRate;
   var stat = function(p1) {
-    return c * (p0 - p1) * Math.sqrt(1 + r) / Math.sqrt(p1 * (1 - p1) + r * p0 * (1 - p0)) * root - z;
+    var pbar = (r * p1 + p0) / (1 + r);
+    return c * (p0 - p1) / Math.sqrt(pbar * (1 - pbar)) * root - z;
   };
   var p1 = findRoot(stat, 1e-9, 1 - 1e-9, 1e-12);
   return p1 * (1 - p0) / (p0 * (1 - p1));
@@ -2723,7 +2733,10 @@ var STATE = {
     out.oc = oc;
     /* A one-sided test is for benefit (HR or OR below 1, MD above 0). An
        effect in the other direction has no target-power sample size. */
-    out.againstTest = !isNull && !cfg.twoSided && !(out.drift > 0);
+    /* Direction is read from the effect itself. For rates the drift carries a
+       pooled-variance term and can have the other sign at small sizes. */
+    var benefit = cfg.endpointType === 'continuous' ? eff > 0 : eff < 1;
+    out.againstTest = !isNull && !cfg.twoSided && !benefit;
     if (!isNull && !out.againstTest) out.required = requiredSampleSize(eff, dcfg, d);
     return out;
   }
@@ -3204,7 +3217,17 @@ var STATE = {
         args.push('  bindingFutility = ' + (cfg.futType === 'binding' ? 'TRUE' : 'FALSE'));
       }
     }
-    var rpactCode = 'library(rpact)\n\n# Design: boundaries, alpha and beta spent\n' +
+    var tooExtreme = '';
+    var bd = STATE.boundaries || [];
+    for (var kk = 0; kk < bd.length - 1; kk++) {
+      if (hasFut && bd[kk].z_fut > -10 && bd[kk].z_fut > bd[kk].z_eff - 0.01) {
+        tooExtreme = '# NOTE: rpact will stop on this design with "futilityBounds too extreme":\n' +
+          '# at look ' + (kk + 1) + ' the futility bound (' + fmt(bd[kk].z_fut, 4) + ') is within 0.01 of the\n' +
+          '# efficacy bound (' + fmt(bd[kk].z_eff, 4) + '). Move the look or change the beta-spending function.\n\n';
+        break;
+      }
+    }
+    var rpactCode = 'library(rpact)\n\n' + tooExtreme + '# Design: boundaries, alpha and beta spent\n' +
       'design <- getDesignGroupSequential(\n' + args.join(',\n') + '\n)\nsummary(design)\n' +
       'getDesignCharacteristics(design)\n';
 

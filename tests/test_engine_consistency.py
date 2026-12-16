@@ -239,3 +239,75 @@ def test_final_look_column_counts_every_trial_that_reaches_it(driver):
     for r in res:
         for key in ('exactStopProbs', 'stopProbs'):
             assert sum(sp['probEff'] + sp['probFut'] for sp in r[key]) == pytest.approx(1, abs=1e-7)
+
+
+SETUP = """
+var v = arguments[0];
+function set(id, val) {
+  var el = document.getElementById(id);
+  if (el.type === 'checkbox') el.checked = val; else el.value = String(val);
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+}
+['endpointType', 'sidedness', 'numLooks', 'efficacySpending', 'efficacyParam', 'futilityType',
+ 'futilitySpending', 'futilityParam', 'allocRatio', 'controlRate', 'maxEvents', 'effectSize',
+ 'alphaInput', 'targetPower'].forEach(function(id) { if (v[id] !== undefined) set(id, v[id]); });
+if (v.fracs) {
+  set('customInfoFrac', true);
+  var inputs = document.querySelectorAll('.info-frac-input');
+  for (var i = 0; i < inputs.length; i++) inputs[i].value = String(v.fracs[i]);
+}
+document.getElementById('computeBtn').click();
+"""
+
+
+def design(driver, **values):
+    driver.execute_script(SETUP, values)
+    time.sleep(0.5)
+
+
+def test_binary_harm_is_classified_by_the_effect_not_the_drift_sign(driver):
+    # Codex round 3: OR 2, control rate 0.01, 3:1, 50 patients. The pooled-variance
+    # term makes the drift positive at this size, so the Report promised 80%
+    # power at 7,408 patients for an effect the one-sided test cannot detect.
+    load_example(driver, 'exDapaHF')
+    design(driver, endpointType='binary', effectSize=2, controlRate=0.01, allocRatio=3, maxEvents=50)
+    s = driver.execute_script("return STATE.summary;")
+    assert s['againstTest'] is True and s['required'] is None
+    text = driver.execute_script("return document.getElementById('methodsText').textContent;")
+    assert 'power requires' not in text and 'direction of harm' in text
+    code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
+    assert 'getSampleSizeRates' not in code
+
+
+def test_binary_effect_scale_boundary_uses_the_pooled_test(driver):
+    # One look, one-sided 0.025, 1,000 patients, 3:1, control rate 0.05: the odds
+    # ratio at which the pooled statistic equals 1.96 is 0.4887 (the unpooled
+    # inversion gave 0.4094, where the pooled statistic is 2.386).
+    out = driver.execute_script("""
+      var cfg = {endpoint: 'binary', maxN: 1000, allocRatio: 3, controlRate: 0.05};
+      var or = boundaryEffect(1.959963984540054, 1, cfg);
+      var p0 = 0.05, p1 = p0 * or / (1 - p0 + p0 * or), n1 = 750, n0 = 250;
+      var pbar = (n1 * p1 + n0 * p0) / 1000;
+      return {or: or, z: (p0 - p1) / Math.sqrt(pbar * (1 - pbar) * (1 / n1 + 1 / n0))};""")
+    assert out['or'] == pytest.approx(0.4887, abs=2e-4)
+    assert out['z'] == pytest.approx(1.959964, abs=1e-6)
+
+
+def test_rpact_export_says_when_rpact_refuses_the_design(driver):
+    # Looks at 0.99 and 1, Kim-DeMets rho 0.5 efficacy, non-binding O'Brien-Fleming
+    # beta spending: rpact 5.0.0 stops with "futilityBounds (1.953) too extreme".
+    load_example(driver, 'exDapaHF')
+    design(driver, efficacySpending='landemets', efficacyParam=0.5, futilityType='nonbinding',
+           futilitySpending='obf', fracs=[0.99, 1])
+    b = driver.execute_script("return STATE.boundaries.map(function(x){return [x.infoFrac, x.z_eff, x.z_fut];});")
+    assert b[0][0] == pytest.approx(0.99)
+    assert b[0][2] == pytest.approx(1.953, abs=2e-3) and b[0][2] > b[0][1] - 0.01
+    code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
+    assert 'futilityBounds too extreme' in code
+    warn = driver.execute_script("return STATE.boundaries.design.warnings.join(' ');")
+    assert 'rpact refuses' in warn
+    # an ordinary design carries no such note
+    load_example(driver, 'exDapaHF')
+    code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
+    assert 'too extreme' not in code
