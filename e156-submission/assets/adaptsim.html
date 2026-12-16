@@ -1682,6 +1682,9 @@ function boundaryEffect(z, t, cfg) {
     var pbar = (r * p1 + p0) / (1 + r);
     return c * (p0 - p1) / Math.sqrt(pbar * (1 - pbar)) * root - z;
   };
+  /* With few patients or a low control rate not even an event rate of 0 on
+     treatment reaches a large z: there is then no such odds ratio. */
+  if (!(stat(1e-9) >= 0) || !(stat(1 - 1e-9) <= 0)) return null;
   var p1 = findRoot(stat, 1e-9, 1 - 1e-9, 1e-12);
   return p1 * (1 - p0) / (p0 * (1 - p1));
 }
@@ -1753,16 +1756,33 @@ function drawBoundaryChart(svgId, boundaries, scale, overlayBoundaries) {
   var futYs = boundaries.map(function(b) {
     return b.z_fut > -10 ? getY(b.z_fut, b.infoFrac) : null;
   });
+  /* On the effect scale a bound can be unattainable (no odds ratio gives that
+     Z at this sample size): getY returns null, the point is left out and a
+     note says so. */
+  var unattainable = [];
+  boundaries.forEach(function(b, i) {
+    if (effYs[i] == null) unattainable.push('efficacy, look ' + b.look);
+    if (b.z_fut > -10 && futYs[i] == null) unattainable.push('futility, look ' + b.look);
+  });
+  function keep(xArr, yArr) {
+    var o = {x: [], y: []};
+    for (var q = 0; q < xArr.length; q++) if (yArr[q] != null) { o.x.push(xArr[q]); o.y.push(yArr[q]); }
+    return o;
+  }
 
   /* Y range */
-  var allYs = effYs.slice();
+  var allYs = [];
+  effYs.forEach(function(y) { if (y != null) allYs.push(y); });
   futYs.forEach(function(y) { if (y != null) allYs.push(y); });
   if (overlayBoundaries) {
     overlayBoundaries.forEach(function(b) {
-      allYs.push(getY(b.z_eff, b.infoFrac));
-      if (b.z_fut > -10) allYs.push(getY(b.z_fut, b.infoFrac));
+      var oe = getY(b.z_eff, b.infoFrac);
+      if (oe != null) allYs.push(oe);
+      var of = b.z_fut > -10 ? getY(b.z_fut, b.infoFrac) : null;
+      if (of != null) allYs.push(of);
     });
   }
+  if (!allYs.length) allYs = [0, 1];
   var yMin = Math.min.apply(null, allYs);
   var yMax = Math.max.apply(null, allYs);
   var yPad = (yMax - yMin) * 0.15 || 0.5;
@@ -1798,12 +1818,14 @@ function drawBoundaryChart(svgId, boundaries, scale, overlayBoundaries) {
   /* Shaded regions */
   if (scale === 'z' || scale === 'effect') {
     /* Rejection region (above efficacy line) */
-    var pts = '';
-    for (var i = 0; i < xs.length; i++) {
-      pts += sx(xs[i]) + ',' + sy(effYs[i]) + ' ';
+    var pts = '', ek = keep(xs, effYs);
+    for (var i = 0; i < ek.x.length; i++) {
+      pts += sx(ek.x[i]) + ',' + sy(ek.y[i]) + ' ';
     }
-    pts += sx(xs[xs.length-1]) + ',' + margin.top + ' ' + sx(xs[0]) + ',' + margin.top;
-    svg.appendChild(svgEl('polygon', {points: pts, fill: 'var(--reject-region)', stroke: 'none'}));
+    if (ek.x.length) {
+      pts += sx(ek.x[ek.x.length-1]) + ',' + margin.top + ' ' + sx(ek.x[0]) + ',' + margin.top;
+      svg.appendChild(svgEl('polygon', {points: pts, fill: 'var(--reject-region)', stroke: 'none'}));
+    }
 
     /* Futility region (below futility line) */
     var hasFut = futYs.some(function(y) { return y != null; });
@@ -1821,7 +1843,15 @@ function drawBoundaryChart(svgId, boundaries, scale, overlayBoundaries) {
   }
 
   /* Draw efficacy boundary line + points */
-  drawBoundaryLine(svg, xs, effYs, sx, sy, 'var(--efficacy-color)', 'Efficacy');
+  var effKept = keep(xs, effYs);
+  if (effKept.x.length) drawBoundaryLine(svg, effKept.x, effKept.y, sx, sy, 'var(--efficacy-color)', 'Efficacy');
+  svg.setAttribute('data-unattainable', unattainable.join('; '));
+  if (unattainable.length) {
+    svg.appendChild(svgText(margin.left + pw / 2, margin.top + ph / 2,
+      'Unattainable at this sample size: no ' + yLabel.toLowerCase() + ' reaches the bound (' +
+      unattainable.join('; ') + ')',
+      {'text-anchor': 'middle', 'font-size': '11', fill: 'var(--text-primary)', 'class': 'unattainable-note'}));
+  }
   /* Draw futility boundary line + points */
   var filteredFutXs = [], filteredFutYs = [];
   for (var i = 0; i < xs.length; i++) {
@@ -1838,7 +1868,8 @@ function drawBoundaryChart(svgId, boundaries, scale, overlayBoundaries) {
   if (overlayBoundaries && overlayBoundaries.length > 0) {
     var oXs = overlayBoundaries.map(function(b) { return b.infoFrac; });
     var oEffYs = overlayBoundaries.map(function(b) { return getY(b.z_eff, b.infoFrac); });
-    drawBoundaryLine(svg, oXs, oEffYs, sx, sy, '#9b59b6', 'Overlay Eff.', true);
+    var oKept = keep(oXs, oEffYs);
+    if (oKept.x.length) drawBoundaryLine(svg, oKept.x, oKept.y, sx, sy, '#9b59b6', 'Overlay Eff.', true);
     var oFutYs = overlayBoundaries.map(function(b) { return b.z_fut > -10 ? getY(b.z_fut, b.infoFrac) : null; });
     var oFiltX = [], oFiltY = [];
     for (var i = 0; i < oXs.length; i++) {
@@ -3310,7 +3341,20 @@ var STATE = {
         ', beta = ' + rBeta + ', ratio = ' + rNum(r) + ', sided = 1)\n';
     } else if (cfg.endpointType === 'binary' && eff > 0 && eff !== 1) {
       var q0 = cfg.controlRate, q1 = q0 * eff / (1 - q0 + q0 * eff);
-      gsCode += '\n# Total sample size for a fixed design; multiply by the inflation factor\n' +
+      var note = '';
+      var sm = STATE.summary, bdn = STATE.boundaries && STATE.boundaries.design;
+      if (K > 1 && sm && sm.required && bdn && bdn.eff) {
+        var cA = {endpoint: 'binary', maxN: sm.required.nMaxApprox, allocRatio: r, controlRate: q0,
+                  alpha: cfg.alpha, twoSided: cfg.twoSided};
+        var dA = effectToDrift(eff, cA);
+        var pA = gsOperatingCharacteristics(bdn.infoFracs, bdn.eff, bdn.fut, cfg.twoSided, cfg.twoSided ? Math.abs(dA) : dA).power;
+        note = '# Do NOT size a group-sequential design for rates as this number times the\n' +
+          '# inflation factor: that is an approximation. Here it gives ' + fmt(sm.required.nMaxApprox, 1) +
+          ', at which the\n# power is ' + fmt(pA * 100, 1) + '%, not ' + fmt(cfg.targetPower * 100, 0) +
+          '%. The size at which the design reaches its target\n# power is ' + fmt(sm.required.nMax, 1) +
+          ' (solved from the power; check with rpact getPowerRates).\n';
+      }
+      gsCode += '\n# Total sample size for a FIXED design (one analysis)\n' + note +
         'nBinomial(p1 = ' + rNum(q1) + ', p2 = ' + rNum(q0) + ', alpha = ' + gsAlpha + ', beta = ' + rBeta +
         ', ratio = ' + rNum(1 / r) + ', sided = 1)   # ratio = n2 / n1 = control / treatment\n';
     }

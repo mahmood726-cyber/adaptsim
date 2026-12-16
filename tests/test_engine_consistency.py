@@ -311,3 +311,39 @@ def test_rpact_export_says_when_rpact_refuses_the_design(driver):
     load_example(driver, 'exDapaHF')
     code = driver.execute_script("return document.getElementById('rCodeContent').textContent;")
     assert 'too extreme' not in code
+
+
+def test_gsdesign_export_does_not_size_rates_by_inflation_factor(driver):
+    # Codex round 4: the export said to multiply nBinomial() by the inflation
+    # factor, which gives 647.9 (76.7% power) where the design needs 716.9.
+    load_example(driver, 'exDapaHF')
+    design(driver, endpointType='binary', effectSize=0.1, controlRate=0.05, allocRatio=3, maxEvents=700,
+           numLooks=4, efficacySpending='pocock', futilityType='nonbinding', futilitySpending='pocock')
+    gs = driver.execute_script("return document.getElementById('gsDesignCodeContent').textContent;")
+    assert 'multiply by the inflation factor' not in gs
+    assert 'Do NOT size' in gs and '647.9' in gs and '76.7%' in gs and '716.9' in gs
+    assert 'nBinomial(' in gs
+
+
+def test_unattainable_effect_scale_bound_is_not_given_a_number(driver):
+    # Binary, 50 patients, control rate 0.01, 3:1, one look: even no events at
+    # all on treatment gives Z below 1.96; the chart showed an odds ratio of 9.9e-8.
+    out = driver.execute_script("""
+      var cfg = {endpoint: 'binary', maxN: 50, allocRatio: 3, controlRate: 0.01};
+      return {none: boundaryEffect(1.959963984540054, 1, cfg), some: boundaryEffect(0.3, 1, cfg)};""")
+    assert out['none'] is None
+    assert 0 < out['some'] < 1
+    load_example(driver, 'exDapaHF')
+    design(driver, endpointType='binary', effectSize=0.5, controlRate=0.01, allocRatio=3, maxEvents=50,
+           numLooks=1, futilityType='none')
+    driver.execute_script("document.querySelector('#scaleToggle button[data-scale=effect]').click();")
+    time.sleep(0.3)
+    note = driver.execute_script("return document.getElementById('boundaryChart').getAttribute('data-unattainable');")
+    text = driver.execute_script("return document.getElementById('boundaryChart').textContent;")
+    assert note == 'efficacy, look 1'
+    assert 'Unattainable at this sample size' in text
+    # an attainable design draws its bound and carries no note
+    load_example(driver, 'exSprint')
+    driver.execute_script("document.querySelector('#scaleToggle button[data-scale=effect]').click();")
+    time.sleep(0.3)
+    assert driver.execute_script("return document.getElementById('boundaryChart').getAttribute('data-unattainable');") == ''
